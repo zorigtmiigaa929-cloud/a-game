@@ -1,0 +1,615 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>...</title>
+<style>
+  * { margin: 0; box-sizing: border-box; }
+  html, body {
+    height: 100%; background: #000; overflow: hidden;
+    font-family: "Courier New", monospace; color: #fff;
+  }
+  canvas#bg { position: fixed; inset: 0; width: 100%; height: 100%; }
+  canvas#world {
+    position: fixed; inset: 0; width: 100%; height: 100%;
+    z-index: 3; pointer-events: none;
+  }
+  #dark {
+    position: fixed; inset: 0; background: #000; opacity: 0;
+    pointer-events: none; z-index: 1; transition: opacity 6s ease;
+  }
+  .stage {
+    position: fixed; inset: 0; z-index: 2;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 20px;
+    text-align: center; padding: 20px;
+    opacity: 0; pointer-events: none; transition: opacity 1.5s ease;
+  }
+  .stage.show { opacity: 1; pointer-events: auto; }
+  .stage p { font-size: 1.5rem; letter-spacing: .12em; }
+  input {
+    width: 280px; padding: 10px; font: inherit; font-size: 1.3rem;
+    text-align: center; color: #fff; background: #000;
+    border: 3px solid #fff; outline: none;
+  }
+  input:disabled { opacity: .5; }
+  .shake { animation: shake .35s; }
+  @keyframes shake {
+    20% { transform: translateX(-9px); } 40% { transform: translateX(9px); }
+    60% { transform: translateX(-5px); } 80% { transform: translateX(5px); }
+  }
+  /* the voice speaks at the bottom of the screen */
+  #voiceStage { z-index: 4; justify-content: flex-end; padding-bottom: 10vh; }
+  #voiceText { font-size: 1.7rem; letter-spacing: .08em; color: #cfc8ff; max-width: 80vw; min-height: 2.2em; }
+  /* the character's own speech (blue) */
+  #sayText {
+    position: fixed; z-index: 4; left: 0; width: 100%; bottom: 18vh;
+    text-align: center; padding: 0 10vw; min-height: 1.5em;
+    font-size: 1.5rem; letter-spacing: .06em; color: #8fb0ff; pointer-events: none;
+  }
+  #hint {
+    position: fixed; top: 18px; width: 100%; text-align: center; z-index: 4;
+    color: #6f69a8; letter-spacing: .15em; opacity: 0; pointer-events: none;
+    transition: opacity 2s ease;
+  }
+  #hint.show { opacity: 1; }
+</style>
+</head>
+<body>
+  <canvas id="bg"></canvas>
+  <div id="dark"></div>
+  <canvas id="world"></canvas>
+  <div id="hint">ARROW KEYS / WASD</div>
+  <div id="sayText"></div>
+
+  <div class="stage" id="askStage">
+    <p>What is the answer?</p>
+    <input id="answer" type="text" autocomplete="off" spellcheck="false">
+  </div>
+
+  <div class="stage" id="nameStage">
+    <p>Name the character.</p>
+    <input id="charName" type="text" maxlength="12" autocomplete="off" spellcheck="false">
+  </div>
+
+  <div class="stage" id="voiceStage">
+    <div id="voiceText"></div>
+  </div>
+
+<script>
+const SECRET = "welcome";   // change the password here
+const DARKNESS = 0.94;      // 1 = fully black, lower keeps faint ripples
+const SPIN = "flat";        // "flat" = spins like a record, "turn" = turns around like a turntable
+const $ = id => document.getElementById(id);
+const show = el => el.classList.add("show");
+const hide = el => el.classList.remove("show");
+const wait = ms => new Promise(r => setTimeout(r, ms));
+
+/* ---------- background: mirrored, breathing ripples ---------- */
+const bg = $("bg"), ctx = bg.getContext("2d");
+const world = $("world"), wctx = world.getContext("2d");
+const tex = document.createElement("canvas"), tctx = tex.getContext("2d");
+let TW, TH, img;
+
+function resize() {
+  bg.width = world.width = innerWidth;
+  bg.height = world.height = innerHeight;
+  TW = 140;
+  TH = Math.max(2, Math.round(TW * innerHeight / innerWidth));
+  tex.width = TW; tex.height = TH;
+  img = tctx.createImageData(TW, TH);
+}
+addEventListener("resize", resize);
+resize();
+
+function field(x, y, t) {
+  const a = x * 8 + Math.sin(y * 6 + t * 0.7) * 1.5;
+  const b = y * 8 + Math.sin(x * 5 - t * 0.5) * 1.5;
+  return Math.sin(a + Math.sin(b)) + Math.sin(b * 1.3 - a * 0.7 + t * 0.3) * 0.6;
+}
+
+function drawBackground(t) {
+  const s = 1 + 0.25 * Math.sin(t * 0.5);       // expand / shrink
+  const d = img.data;
+  let i = 0;
+  for (let y = 0; y < TH; y++) {
+    const v = 1 - (1 - y / TH) * s;
+    for (let x = 0; x < TW; x++) {
+      const u = 1 - (1 - x / TW) * s;
+      const f = field(u, v * TH / TW, t);
+      let r = Math.max(0, 1 - Math.abs(f) * 1.6);
+      r *= r;
+      const dist = Math.min(1, Math.hypot(1 - u, 1 - v));
+      const k = (0.25 + 0.75 * dist) * r;
+      d[i++] = 8 + k * 110;
+      d[i++] = 5 + k * 95;
+      d[i++] = 30 + k * 170;
+      d[i++] = 255;
+    }
+  }
+  tctx.putImageData(img, 0, 0);
+
+  const W = bg.width, H = bg.height, w = W / 2 + 1, h = H / 2 + 1;
+  ctx.drawImage(tex, 0, 0, w, h);
+  ctx.save(); ctx.translate(W, 0); ctx.scale(-1, 1);  ctx.drawImage(tex, 0, 0, w, h); ctx.restore();
+  ctx.save(); ctx.translate(0, H); ctx.scale(1, -1);  ctx.drawImage(tex, 0, 0, w, h); ctx.restore();
+  ctx.save(); ctx.translate(W, H); ctx.scale(-1, -1); ctx.drawImage(tex, 0, 0, w, h); ctx.restore();
+}
+
+/* ---------- the pixel character (now with a yellow helmet) ---------- */
+const PX = 5;                       // size of one sprite pixel
+const SPR_W = 10, SPR_H = 15;
+const SW = SPR_W * PX, SH = SPR_H * PX;
+
+// y = helmet, Y = helmet brim, o = face, # = body
+const BODY = [
+  "...yyyy...",
+  "..yyyyyy..",
+  ".YYYYYYYY.",
+  "..oooooo..",
+  "..oooooo..",
+  "...oooo...",
+  "..######..",
+  ".########.",
+  ".#.####.#.",
+  ".#.####.#.",
+  "..######..",
+];
+const LEGS_IDLE   = ["..##..##..", "..##..##..", "..##..##..", "..##..##.."];
+const LEGS_WALK_A = ["..##..##..", "..##..##..", "..##..##..", "..##......"];
+const LEGS_WALK_B = ["..##..##..", "..##..##..", "..##..##..", "......##.."];
+const COLORS = { o: "#4d6bff", "#": "#1530d6", y: "#ffd93b", Y: "#d9a400" };
+
+const player = { x: 0, y: 0, facing: 1, anim: 0 };
+const SPEED = 230;                  // pixels per second
+
+function drawSprite(cx, cy, legs, facing, bob) {
+  const rows = BODY.concat(legs);
+  const left = Math.round(cx - SW / 2);
+  const top = Math.round(cy - SH / 2 + bob);
+  wctx.shadowColor = "#2a4bff";
+  wctx.shadowBlur = 14;
+  for (let r = 0; r < rows.length; r++) {
+    for (let c = 0; c < SPR_W; c++) {
+      const ch = rows[r][facing > 0 ? c : SPR_W - 1 - c];
+      if (ch === ".") continue;
+      wctx.fillStyle = COLORS[ch];
+      wctx.fillRect(left + c * PX, top + r * PX, PX, PX);
+    }
+  }
+  wctx.shadowBlur = 0;
+}
+
+/* ---------- keyboard ---------- */
+const keys = new Set();
+addEventListener("keydown", e => {
+  const k = e.key.toLowerCase();
+  if (k.startsWith("arrow")) e.preventDefault();
+  keys.add(k);
+  if (k === "i" && !e.repeat) onInspect();
+});
+addEventListener("keyup", e => keys.delete(e.key.toLowerCase()));
+addEventListener("blur", () => keys.clear());
+const down = (...names) => names.some(n => keys.has(n));
+
+/* walk with a "solid(x, y)" function that says where the player can't go */
+function walk(dt, solid) {
+  let dx = (down("arrowright", "d") ? 1 : 0) - (down("arrowleft", "a") ? 1 : 0);
+  let dy = (down("arrowdown", "s") ? 1 : 0) - (down("arrowup", "w") ? 1 : 0);
+  if (dx && dy) { dx *= 0.7071; dy *= 0.7071; }
+  const nx = player.x + dx * SPEED * dt;
+  if (!solid(nx, player.y)) player.x = nx;
+  const ny = player.y + dy * SPEED * dt;
+  if (!solid(player.x, ny)) player.y = ny;
+  const moving = dx !== 0 || dy !== 0;
+  if (dx) player.facing = dx > 0 ? 1 : -1;
+  if (moving) player.anim += dt * 8;
+  return moving;
+}
+const legsFor = moving => !moving ? LEGS_IDLE : (Math.floor(player.anim) % 2 ? LEGS_WALK_B : LEGS_WALK_A);
+const bobFor = moving => (moving && Math.floor(player.anim) % 2 ? -PX : 0);
+
+/* ---------- game state ---------- */
+let gameOn = false;
+// scenes: void -> fadeOut -> fadeIn -> house -> exitFade -> exit
+let scene = "void";
+let state = "intro";        // (void scene) intro -> explore -> asking -> choose -> answering -> done
+let optionsOn = false, optAlpha = 0;
+let fade = 1;
+let tableNear = false, doorWasNear = false;
+let doorTried = false;      // true once you have tried the locked door
+let hasKey = false;
+let doorOpen = false;
+let spinAngle = 0;
+
+async function askQuestion() {
+  await speak("Is this... interesting?");
+  optionsOn = true;
+  state = "choose";
+}
+async function giveAnswer(choice) {
+  state = "answering";
+  optionsOn = false;
+  if (choice === "yes") await speak("Oh... how curious you are. I admire your curiosity.");
+  else await speak("I see.");
+  await wait(2500);
+  $("voiceText").textContent = "";
+  await wait(800);
+  state = "done";
+  $("dark").style.opacity = 1;          // the ripples vanish completely
+  fade = 1;
+  scene = "fadeOut";                    // the black world turns into the house
+}
+
+/* ---------- the dark void scene ---------- */
+function voidScene(t, dt, W, H, alpha, frozen) {
+  let moving = false;
+  if (!frozen) {
+    moving = walk(dt, (x, y) => x < SW / 2 || x > W - SW / 2 || y < SH / 2 || y > H - SH / 2);
+    if (state === "explore" && player.y < H * 0.45) {   // walking up -> the question
+      state = "asking";
+      askQuestion();
+    }
+  }
+
+  const options = [
+    { id: "yes", label: "YES", x: W * 0.2, y: H * 0.35 },
+    { id: "no",  label: "NO",  x: W * 0.8, y: H * 0.35 },
+  ];
+  optAlpha += ((optionsOn ? 1 : 0) - optAlpha) * Math.min(1, dt * 2.5);
+  if (optAlpha > 0.02) {
+    wctx.save();
+    wctx.globalAlpha = optAlpha;
+    wctx.font = "bold 36px 'Courier New', monospace";
+    wctx.textAlign = "center";
+    wctx.textBaseline = "middle";
+    wctx.fillStyle = "#ffffff";
+    wctx.shadowColor = "#8a7bff";
+    wctx.shadowBlur = 20;
+    for (const o of options) wctx.fillText(o.label, o.x, o.y + Math.sin(t * 2 + o.x) * 4);
+    wctx.restore();
+  }
+  if (!frozen && state === "choose" && optAlpha > 0.6) {
+    for (const o of options) {
+      if (Math.hypot(player.x - o.x, player.y - o.y) < 60) { giveAnswer(o.id); break; }
+    }
+  }
+
+  wctx.save();
+  wctx.globalAlpha = alpha;
+  drawSprite(player.x, player.y, legsFor(moving), player.facing, bobFor(moving));
+  wctx.restore();
+}
+
+/* ---------- the very small house ---------- */
+function layout() {
+  const W = world.width, H = world.height;
+  const rw = Math.min(560, W * 0.85), rh = Math.min(380, H * 0.7);
+  const rx = Math.round((W - rw) / 2), ry = Math.round((H - rh) / 2);
+  const wallH = Math.round(rh * 0.34);
+  const floorTop = ry + wallH;
+  const doorH = rh * 0.27;
+  return {
+    rx, ry, rw, rh, wallH, floorTop,
+    door:  { x: rx + rw * 0.76, y: floorTop - doorH, w: rw * 0.14, h: doorH },
+    tv:    { x: rx + rw * 0.10, y: floorTop - rh * 0.10, w: rw * 0.18, h: rh * 0.20 },
+    table: { x: rx + rw * 0.36, y: floorTop + rh * 0.20, w: rw * 0.28, h: rh * 0.20 },
+  };
+}
+
+function distToRect(px, py, r) {
+  const cx = Math.max(r.x, Math.min(px, r.x + r.w));
+  const cy = Math.max(r.y, Math.min(py, r.y + r.h));
+  return Math.hypot(px - cx, py - cy);
+}
+
+function houseBlocked(x, y, L) {
+  const x0 = x - SW * 0.3, x1 = x + SW * 0.3;     // the feet are what collide
+  const y1 = y + SH / 2, y0 = y1 - 18;
+  if (x0 < L.rx + 6 || x1 > L.rx + L.rw - 6) return true;
+  // once the door is open you may walk up into the doorway
+  const inDoorway = doorOpen && x0 >= L.door.x && x1 <= L.door.x + L.door.w;
+  const topLimit = inDoorway ? L.floorTop - 40 : L.floorTop;
+  if (y0 < topLimit || y1 > L.ry + L.rh - 4) return true;
+  return [L.table, L.tv].some(r => x1 > r.x && x0 < r.x + r.w && y1 > r.y && y0 < r.y + r.h);
+}
+
+function drawTV(tv) {
+  wctx.strokeStyle = "#9a9a9a"; wctx.lineWidth = 2;           // antenna
+  wctx.beginPath();
+  wctx.moveTo(tv.x + tv.w * 0.4, tv.y); wctx.lineTo(tv.x + tv.w * 0.22, tv.y - 20);
+  wctx.moveTo(tv.x + tv.w * 0.6, tv.y); wctx.lineTo(tv.x + tv.w * 0.78, tv.y - 20);
+  wctx.stroke();
+  wctx.fillStyle = "#6b5a45";                                 // body
+  wctx.fillRect(tv.x, tv.y, tv.w, tv.h * 0.85);
+  const sx = tv.x + tv.w * 0.08, sy = tv.y + tv.h * 0.1, sw = tv.w * 0.62, sh = tv.h * 0.6;
+  wctx.fillStyle = "#0b1a1a";                                 // screen
+  wctx.shadowColor = "#4aa88f"; wctx.shadowBlur = 12;
+  wctx.fillRect(sx, sy, sw, sh);
+  wctx.shadowBlur = 0;
+  for (let i = 0; i < 14; i++) {                              // flickering static
+    wctx.fillStyle = `rgba(190,215,210,${Math.random() * 0.35})`;
+    wctx.fillRect(sx + Math.random() * (sw - 6), sy + Math.random() * (sh - 4), 6, 3);
+  }
+  wctx.fillStyle = "#2a2118";                                 // knobs
+  wctx.fillRect(tv.x + tv.w * 0.8, tv.y + tv.h * 0.18, 8, 8);
+  wctx.fillRect(tv.x + tv.w * 0.8, tv.y + tv.h * 0.42, 8, 8);
+  wctx.fillStyle = "#3a2f22";                                 // feet
+  wctx.fillRect(tv.x + 6, tv.y + tv.h * 0.85, 8, tv.h * 0.15);
+  wctx.fillRect(tv.x + tv.w - 14, tv.y + tv.h * 0.85, 8, tv.h * 0.15);
+}
+
+function drawTable(tb) {
+  const topH = tb.h * 0.4;
+  wctx.fillStyle = "#4a2e18";                                 // legs
+  wctx.fillRect(tb.x + 6, tb.y + topH, 8, tb.h - topH);
+  wctx.fillRect(tb.x + tb.w - 14, tb.y + topH, 8, tb.h - topH);
+  wctx.fillStyle = "#6a4426"; wctx.fillRect(tb.x, tb.y, tb.w, topH);
+  wctx.fillStyle = "#8a5a34"; wctx.fillRect(tb.x, tb.y, tb.w, 3);
+
+  // the key appears on the table after you have tried the locked door
+  if (doorTried && !hasKey) {
+    const kx = tb.x + tb.w * 0.5, ky = tb.y + 10;
+    wctx.fillStyle = "#e6c34a";
+    wctx.fillRect(kx, ky, 18, 4);          // shaft
+    wctx.fillRect(kx - 8, ky - 3, 9, 9);   // head
+    wctx.fillRect(kx + 12, ky + 4, 3, 5);  // teeth
+    wctx.fillRect(kx + 7, ky + 4, 3, 4);
+    wctx.fillStyle = "#6a4426";
+    wctx.fillRect(kx - 5, ky, 3, 3);       // hole in the head
+    if (Math.sin(Date.now() / 200) > 0.5) { // little sparkle
+      wctx.fillStyle = "#fff";
+      wctx.fillRect(kx - 10, ky - 5, 2, 2);
+    }
+  }
+}
+
+function drawHouse(L, alpha, drawPlayer) {
+  const { rx, ry, rw, rh, wallH, floorTop } = L;
+  wctx.save();
+  wctx.globalAlpha = alpha;
+
+  wctx.fillStyle = "#2b2850";                                 // frame
+  wctx.fillRect(rx - 6, ry - 6, rw + 12, rh + 12);
+  wctx.fillStyle = "#1d1b3a"; wctx.fillRect(rx, ry, rw, wallH);           // back wall
+  wctx.fillStyle = "#2c2958"; wctx.fillRect(rx, floorTop - 6, rw, 6);     // baseboard
+  wctx.fillStyle = "#100e24"; wctx.fillRect(rx, floorTop, rw, rh - wallH); // floor
+  wctx.fillStyle = "#171435";
+  for (let x = rx + 40; x < rx + rw; x += 40) wctx.fillRect(x, floorTop, 2, rh - wallH);
+
+  const d = L.door;                                           // door
+  if (doorOpen) {
+    wctx.fillStyle = "#3b2a1c"; wctx.fillRect(d.x - 4, d.y - 4, d.w + 8, d.h + 4);  // frame
+    wctx.fillStyle = "#000";    wctx.fillRect(d.x, d.y, d.w, d.h);                  // dark opening
+  } else {
+    wctx.fillStyle = "#3b2a1c"; wctx.fillRect(d.x, d.y, d.w, d.h);
+    wctx.fillStyle = "#2a1d13";
+    wctx.fillRect(d.x + 6, d.y + 6, d.w - 12, d.h * 0.38);
+    wctx.fillRect(d.x + 6, d.y + d.h * 0.5, d.w - 12, d.h * 0.4);
+    wctx.fillStyle = "#d4b24a"; wctx.fillRect(d.x + d.w * 0.76, d.y + d.h * 0.52, 6, 6);
+  }
+
+  // draw the TV, table and player in depth order so you can walk behind things
+  const items = [
+    { base: L.tv.y + L.tv.h,       draw: () => drawTV(L.tv) },
+    { base: L.table.y + L.table.h, draw: () => drawTable(L.table) },
+    { base: player.y + SH / 2,     draw: drawPlayer },
+  ];
+  items.sort((a, b) => a.base - b.base);
+  items.forEach(it => it.draw());
+  wctx.restore();
+}
+
+function enterHouse() {
+  const L = layout();
+  player.x = L.rx + L.rw / 2;
+  player.y = L.ry + L.rh - 10 - SH / 2;     // standing near the bottom of the room
+  player.facing = 1;
+  fade = 0;
+  scene = "fadeIn";
+  $("hint").textContent = "ARROW KEYS / WASD  ·  I TO INSPECT";
+}
+
+function houseScene(t, dt) {
+  const L = layout();
+  if (scene === "fadeIn") {
+    fade = Math.min(1, fade + dt / 2.5);
+    if (fade >= 1) scene = "house";
+  }
+  if (scene === "exitFade") {                 // the house fades away after you leave
+    fade = Math.max(0, fade - dt / 1.5);
+    if (fade <= 0) { startExit(); return; }
+  }
+  let moving = false;
+  if (scene === "house") moving = walk(dt, (x, y) => houseBlocked(x, y, L));
+
+  const feetX = player.x, feetY = player.y + SH / 2 - 6;
+  tableNear = scene === "house" && distToRect(feetX, feetY, L.table) < 48;
+  const doorNear = scene === "house" && distToRect(feetX, feetY, L.door) < 42;
+  if (doorNear && !doorWasNear && !doorOpen) {
+    if (hasKey) {
+      doorOpen = true;
+      charSay("The key fits... the door opens.");
+    } else {
+      doorTried = true;
+      charSay("The door is locked. I must find the key somewhere.");
+    }
+  }
+  doorWasNear = doorNear;
+
+  // walking up into the open doorway = leaving the house
+  if (scene === "house" && doorOpen && player.y + SH / 2 - 18 < L.floorTop - 25) {
+    scene = "exitFade";
+    fade = 1;
+  }
+
+  drawHouse(L, fade, () => drawSprite(player.x, player.y, legsFor(moving), player.facing, bobFor(moving)));
+
+  // the inspect prompt appears instantly (no slow typing)
+  if (tableNear) {
+    wctx.save();
+    wctx.font = "bold 20px 'Courier New', monospace";
+    wctx.textAlign = "center";
+    wctx.fillStyle = "#ffffff";
+    wctx.shadowColor = "#8a7bff"; wctx.shadowBlur = 10;
+    wctx.fillText("Press I to inspect", player.x, player.y - SH / 2 - 14);
+    wctx.restore();
+  }
+}
+
+function onInspect() {
+  if (scene !== "house" || !tableNear) return;
+  if (hasKey) {
+    charSay("Nothing else on the table.");
+  } else if (doorTried) {
+    hasKey = true;
+    charSay("A key! It was on the table all along.");
+    $("hint").textContent = "ARROW KEYS / WASD  ·  I TO INSPECT  ·  KEY ✔";
+  } else {
+    charSay("It's just a small old table.");
+  }
+}
+
+/* ---------- the exit: spinning character + the voice ---------- */
+function startExit() {
+  scene = "exit";
+  fade = 0;
+  hide($("hint"));
+  $("sayText").textContent = "";
+  exitTalk();
+}
+async function exitTalk() {
+  await wait(2500);
+  await speak("Sorry, friend... our project isn't done yet.");
+}
+function exitScene(t, dt) {
+  fade = Math.min(1, fade + dt / 1.5);
+  player.anim += dt * 8;          // keeps the walking animation going
+  spinAngle += dt * 0.9;          // slow spin
+  wctx.save();
+  wctx.globalAlpha = fade;
+  wctx.translate(world.width / 2, world.height / 2);
+  if (SPIN === "turn") wctx.scale(Math.cos(spinAngle), 1);
+  else wctx.rotate(spinAngle);
+  wctx.scale(1.5, 1.5);
+  drawSprite(0, 0, legsFor(true), 1, bobFor(true));
+  wctx.restore();
+}
+
+function drawWorld(t, dt) {
+  const W = world.width, H = world.height;
+  wctx.clearRect(0, 0, W, H);
+  if (!gameOn) return;
+  if (scene === "void") { voidScene(t, dt, W, H, 1, false); return; }
+  if (scene === "fadeOut") {
+    fade = Math.max(0, fade - dt / 1.5);
+    voidScene(t, dt, W, H, fade, true);
+    if (fade <= 0) enterHouse();
+    return;
+  }
+  if (scene === "exit") { exitScene(t, dt); return; }
+  houseScene(t, dt);
+}
+
+let last = 0;
+function loop(ms) {
+  const t = ms / 1000, dt = Math.min(0.05, t - last);
+  last = t;
+  drawBackground(t);
+  drawWorld(t, dt);
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+/* ---------- sound + speech ---------- */
+let actx;
+function initAudio() {
+  if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
+  if (actx.state === "suspended") actx.resume();
+}
+function blip(base = 170) {
+  if (!actx) return;
+  const o = actx.createOscillator(), g = actx.createGain();
+  o.type = "square";
+  o.frequency.value = base + Math.random() * 50;
+  g.gain.value = 0.04;
+  o.connect(g); g.connect(actx.destination);
+  o.start();
+  g.gain.exponentialRampToValueAtTime(0.0001, actx.currentTime + 0.06);
+  o.stop(actx.currentTime + 0.07);
+}
+// the "voice" (pale purple, bottom of the screen)
+async function speak(text) {
+  const box = $("voiceText");
+  box.textContent = "";
+  for (const ch of text) {
+    box.textContent += ch;
+    if (ch !== " " && ch !== ".") blip();
+    await wait(ch === "." ? 350 : 75);
+  }
+}
+// the character's own speech (blue, higher pitched)
+let sayToken = 0;
+async function charSay(text) {
+  const my = ++sayToken;
+  const box = $("sayText");
+  box.textContent = "";
+  for (const ch of text) {
+    if (my !== sayToken) return;
+    box.textContent += ch;
+    if (ch !== " " && ch !== ".") blip(330);
+    await wait(ch === "." ? 250 : 45);
+  }
+  await wait(3000);
+  if (my === sayToken) box.textContent = "";
+}
+
+/* ---------- story flow ---------- */
+function shake(el) {
+  el.classList.remove("shake"); void el.offsetWidth; el.classList.add("shake");
+}
+
+setTimeout(() => { show($("askStage")); $("answer").focus(); }, 1200);
+
+$("answer").addEventListener("keydown", e => {
+  if (e.key !== "Enter") return;
+  initAudio();
+  const input = e.target;
+  if (input.value.trim().toLowerCase() === SECRET) {
+    input.disabled = true;
+    hide($("askStage"));
+    $("dark").style.opacity = DARKNESS;
+    setTimeout(() => { show($("nameStage")); $("charName").focus(); }, 7000);
+  } else {
+    shake(input);
+    input.value = "";
+  }
+});
+
+$("charName").addEventListener("keydown", async e => {
+  if (e.key !== "Enter") return;
+  const name = e.target.value.trim();
+  if (!name) { shake(e.target); return; }
+  initAudio();
+  e.target.disabled = true;
+  hide($("nameStage"));
+  await wait(1800);
+  show($("voiceStage"));
+  await speak(name + "... hmm... what a nice name.");
+  await wait(1500);
+  await speak("Now... let's see you move around.");
+
+  player.x = world.width / 2;
+  player.y = world.height * 0.72;
+  gameOn = true;
+  state = "explore";
+  show($("hint"));
+});
+
+addEventListener("click", () => {
+  const el = document.querySelector(".stage.show input:not(:disabled)");
+  if (el) el.focus();
+});
+</script>
+</body>
+</html>
